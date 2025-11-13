@@ -26,7 +26,9 @@ public class LeaveManagementPanel extends JPanel {
         requestTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         
         // Hide the ID column (it's for logic, not display)
-        requestTable.removeColumn(requestTable.getColumnModel().getColumn(0));
+        requestTable.getColumnModel().getColumn(0).setMinWidth(0);
+        requestTable.getColumnModel().getColumn(0).setMaxWidth(0);
+        requestTable.getColumnModel().getColumn(0).setWidth(0);
 
         JScrollPane scrollPane = new JScrollPane(requestTable);
         scrollPane.setBorder(BorderFactory.createTitledBorder("Pending Leave Requests"));
@@ -41,39 +43,69 @@ public class LeaveManagementPanel extends JPanel {
         add(buttonPanel, BorderLayout.SOUTH);
 
         // --- 3. Load Data & Listeners ---
-        loadPendingRequests();
+        loadPendingRequests(); // Now a SwingWorker
 
-        approveButton.addActionListener(e -> updateRequestStatus("Approved"));
-        rejectButton.addActionListener(e -> updateRequestStatus("Rejected"));
+        approveButton.addActionListener(e -> updateRequestStatus("Approved")); // Now a SwingWorker
+        rejectButton.addActionListener(e -> updateRequestStatus("Rejected")); // Now a SwingWorker
     }
 
-    private void loadPendingRequests() {
+    private void setControlsEnabled(boolean enabled) {
+        approveButton.setEnabled(enabled);
+        rejectButton.setEnabled(enabled);
+        requestTable.setEnabled(enabled);
+        setCursor(enabled ? Cursor.getDefaultCursor() : Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+    }
+
+    // --- REFACTORED loadPendingRequests ---
+    public void loadPendingRequests() {
+        setControlsEnabled(false);
         tableModel.setRowCount(0); // Clear table
         
-        // This query joins to get the student's name
-        String sql = "SELECT l.leave_id, s.full_name, l.start_date, l.end_date, l.reason " +
-                     "FROM leave_requests l " +
-                     "JOIN students s ON l.student_id = s.student_id " +
-                     "WHERE l.status = 'Pending' ORDER BY l.requested_on";
-        
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql);
-             ResultSet rs = stmt.executeQuery()) {
-            
-            while (rs.next()) {
-                Vector<Object> row = new Vector<>();
-                row.add(rs.getInt("leave_id")); // Hidden ID
-                row.add(rs.getString("full_name"));
-                row.add(rs.getDate("start_date"));
-                row.add(rs.getDate("end_date"));
-                row.add(rs.getString("reason"));
-                tableModel.addRow(row);
+        SwingWorker<Vector<Vector<Object>>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Vector<Vector<Object>> doInBackground() throws Exception {
+                Vector<Vector<Object>> rows = new Vector<>();
+                String sql = "SELECT l.leave_id, s.full_name, l.start_date, l.end_date, l.reason " +
+                             "FROM leave_requests l " +
+                             "JOIN students s ON l.student_id = s.student_id " +
+                             "WHERE l.status = 'Pending' ORDER BY l.requested_on";
+                
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql);
+                     ResultSet rs = stmt.executeQuery()) {
+                    
+                    while (rs.next()) {
+                        Vector<Object> row = new Vector<>();
+                        row.add(rs.getInt("leave_id")); // Hidden ID
+                        row.add(rs.getString("full_name"));
+                        row.add(rs.getDate("start_date"));
+                        row.add(rs.getDate("end_date"));
+                        row.add(rs.getString("reason"));
+                        rows.add(row);
+                    }
+                }
+                return rows;
             }
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-        }
+
+            @Override
+            protected void done() {
+                try {
+                    Vector<Vector<Object>> rows = get();
+                    for (Vector<Object> row : rows) {
+                        tableModel.addRow(row);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                    JOptionPane.showMessageDialog(LeaveManagementPanel.this, "Error loading requests: " + ex.getMessage(), "Database Error", JOptionPane.ERROR_MESSAGE);
+                } finally {
+                    setControlsEnabled(true);
+                }
+            }
+        };
+        worker.execute();
     }
 
+    // --- REFACTORED updateRequestStatus ---
     private void updateRequestStatus(String newStatus) {
         int selectedRow = requestTable.getSelectedRow();
         if (selectedRow == -1) {
@@ -84,21 +116,44 @@ public class LeaveManagementPanel extends JPanel {
         // Get the hidden leave_id from the model
         int leaveId = (int) tableModel.getValueAt(selectedRow, 0);
 
-        String sql = "UPDATE leave_requests SET status = ? WHERE leave_id = ?";
-        
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            
-            stmt.setString(1, newStatus);
-            stmt.setInt(2, leaveId);
-            
-            stmt.executeUpdate();
-            JOptionPane.showMessageDialog(this, "Request " + newStatus.toLowerCase() + " successfully.");
-            loadPendingRequests(); // Refresh the table
-            
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-            JOptionPane.showMessageDialog(this, "Error updating status: " + ex.getMessage(), "Database Error", JOptionPane.ERROR_MESSAGE);
-        }
+        setControlsEnabled(false);
+
+        SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
+            private String errorMessage = null;
+
+            @Override
+            protected Boolean doInBackground() throws Exception {
+                String sql = "UPDATE leave_requests SET status = ? WHERE leave_id = ?";
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql)) {
+                    stmt.setString(1, newStatus);
+                    stmt.setInt(2, leaveId);
+                    stmt.executeUpdate();
+                    return true;
+                } catch (SQLException ex) {
+                    errorMessage = "Error updating status: " + ex.getMessage();
+                    ex.printStackTrace();
+                    return false;
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    boolean success = get();
+                    if (success) {
+                        JOptionPane.showMessageDialog(LeaveManagementPanel.this, "Request " + newStatus.toLowerCase() + " successfully.");
+                        loadPendingRequests(); // Refresh the table
+                    } else {
+                        JOptionPane.showMessageDialog(LeaveManagementPanel.this, errorMessage, "Database Error", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                } finally {
+                    // loadPendingRequests() will re-enable controls
+                }
+            }
+        };
+        worker.execute();
     }
 }

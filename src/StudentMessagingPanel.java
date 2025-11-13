@@ -11,7 +11,6 @@ public class StudentMessagingPanel extends JPanel {
 
     private int studentUserId;
     
-    // GUI Components
     private JComboBox<TeacherItem> teacherComboBox;
     private JTextArea messageTextArea;
     private JButton sendButton;
@@ -57,80 +56,112 @@ public class StudentMessagingPanel extends JPanel {
         add(tableScrollPane, BorderLayout.CENTER);
 
         // --- 3. Load data and add listeners ---
-        loadTeachers();
-        loadMessages();
+        loadTeachers(); // Now a SwingWorker
+        loadMessages(); // Now a SwingWorker
         
-        sendButton.addActionListener(e -> sendMessage());
-        
-        // Add listener to mark messages as read when a row is clicked
-        messageTable.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
-                markMessageAsRead();
-            }
-        });
+        sendButton.addActionListener(e -> sendMessage()); // Now a SwingWorker
     }
 
+    // --- REFACTORED loadTeachers ---
     private void loadTeachers() {
-        String sql = "SELECT user_id, username FROM users WHERE user_type = 'Teacher'";
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql);
-             ResultSet rs = stmt.executeQuery()) {
-            
-            teacherComboBox.removeAllItems();
-            while (rs.next()) {
-                teacherComboBox.addItem(new TeacherItem(
-                        rs.getInt("user_id"),
-                        rs.getString("username")
-                ));
-            }
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-        }
-    }
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
 
-    public void loadMessages() {
-        tableModel.setRowCount(0); // Clear table
-
-        // This query gets all messages sent TO or FROM the student
-        String sql = "SELECT m.message_content, m.timestamp, m.sender_user_id, " +
-                     "u_sender.username as sender_name, u_receiver.username as receiver_name " +
-                     "FROM messages m " +
-                     "JOIN users u_sender ON m.sender_user_id = u_sender.user_id " +
-                     "JOIN users u_receiver ON m.receiver_user_id = u_receiver.user_id " +
-                     "WHERE m.sender_user_id = ? OR m.receiver_user_id = ? " +
-                     "ORDER BY m.timestamp DESC";
-        
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            
-            stmt.setInt(1, studentUserId);
-            stmt.setInt(2, studentUserId);
-            
-            try (ResultSet rs = stmt.executeQuery()) {
-                while (rs.next()) {
-                    Vector<Object> row = new Vector<>();
-                    row.add(rs.getTimestamp("timestamp"));
-                    
-                    // Decrypt the message
-                    String decryptedMessage = EncryptionUtil.decrypt(rs.getString("message_content"));
-                    
-                    // Figure out who the "other person" is
-                    int senderId = rs.getInt("sender_user_id");
-                    if (senderId == studentUserId) {
-                        row.add("To: " + rs.getString("receiver_name"));
-                    } else {
-                        row.add("From: " + rs.getString("sender_name"));
+        SwingWorker<Vector<TeacherItem>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Vector<TeacherItem> doInBackground() throws Exception {
+                Vector<TeacherItem> teachers = new Vector<>();
+                String sql = "SELECT user_id, username FROM users WHERE user_type = 'Teacher'";
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql);
+                     ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        teachers.add(new TeacherItem(
+                                rs.getInt("user_id"),
+                                rs.getString("username")
+                        ));
                     }
-                    
-                    row.add(decryptedMessage);
-                    tableModel.addRow(row);
+                }
+                return teachers;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    teacherComboBox.removeAllItems();
+                    Vector<TeacherItem> teachers = get();
+                    for (TeacherItem item : teachers) {
+                        teacherComboBox.addItem(item);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                } finally {
+                    setCursor(Cursor.getDefaultCursor());
                 }
             }
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-        }
+        };
+        worker.execute();
     }
 
+    // --- REFACTORED loadMessages (NOW PUBLIC) ---
+    public void loadMessages() {
+        tableModel.setRowCount(0); // Clear table
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+
+        SwingWorker<Vector<Vector<Object>>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Vector<Vector<Object>> doInBackground() throws Exception {
+                Vector<Vector<Object>> rows = new Vector<>();
+                String sql = "SELECT m.message_content, m.timestamp, m.sender_user_id, " +
+                             "u_sender.username as sender_name, u_receiver.username as receiver_name " +
+                             "FROM messages m " +
+                             "JOIN users u_sender ON m.sender_user_id = u_sender.user_id " +
+                             "JOIN users u_receiver ON m.receiver_user_id = u_receiver.user_id " +
+                             "WHERE m.sender_user_id = ? OR m.receiver_user_id = ? " +
+                             "ORDER BY m.timestamp DESC";
+                
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql)) {
+                    
+                    stmt.setInt(1, studentUserId);
+                    stmt.setInt(2, studentUserId);
+                    
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        while (rs.next()) {
+                            Vector<Object> row = new Vector<>();
+                            row.add(rs.getTimestamp("timestamp"));
+                            String decryptedMessage = EncryptionUtil.decrypt(rs.getString("message_content"));
+                            int senderId = rs.getInt("sender_user_id");
+                            if (senderId == studentUserId) {
+                                row.add("To: " + rs.getString("receiver_name"));
+                            } else {
+                                row.add("From: " + rs.getString("sender_name"));
+                            }
+                            row.add(decryptedMessage);
+                            rows.add(row);
+                        }
+                    }
+                }
+                return rows;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Vector<Vector<Object>> rows = get();
+                    for (Vector<Object> row : rows) {
+                        tableModel.addRow(row);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                } finally {
+                    setCursor(Cursor.getDefaultCursor());
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    // --- REFACTORED sendMessage ---
     private void sendMessage() {
         TeacherItem selectedTeacher = (TeacherItem) teacherComboBox.getSelectedItem();
         String messageContent = messageTextArea.getText();
@@ -150,32 +181,52 @@ public class StudentMessagingPanel extends JPanel {
              JOptionPane.showMessageDialog(this, "Error: Message encryption failed.", "Error", JOptionPane.ERROR_MESSAGE);
              return;
         }
-
-        String sql = "INSERT INTO messages (sender_user_id, receiver_user_id, message_content) VALUES (?, ?, ?)";
         
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            
-            stmt.setInt(1, studentUserId);
-            stmt.setInt(2, selectedTeacher.id);
-            stmt.setString(3, encryptedMessage);
-            
-            int rowsAffected = stmt.executeUpdate();
-            if (rowsAffected > 0) {
-                JOptionPane.showMessageDialog(this, "Message Sent!");
-                messageTextArea.setText(""); // Clear text area
-                loadMessages(); // Refresh message history
+        sendButton.setEnabled(false);
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+
+        SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
+            private String errorMessage = null;
+
+            @Override
+            protected Boolean doInBackground() throws Exception {
+                String sql = "INSERT INTO messages (sender_user_id, receiver_user_id, message_content) VALUES (?, ?, ?)";
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql)) {
+                    
+                    stmt.setInt(1, studentUserId);
+                    stmt.setInt(2, selectedTeacher.id);
+                    stmt.setString(3, encryptedMessage);
+                    
+                    int rowsAffected = stmt.executeUpdate();
+                    return rowsAffected > 0;
+                } catch (SQLException ex) {
+                    errorMessage = "Database Error: " + ex.getMessage();
+                    ex.printStackTrace();
+                    return false;
+                }
             }
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-             JOptionPane.showMessageDialog(this, "Database Error: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
-        }
-    }
-    
-    private void markMessageAsRead() {
-        // This is a simple version. A real app would get the message ID
-        // from the table and update the 'is_read' flag in the DB.
-        // For now, this just shows where the logic would go.
+
+            @Override
+            protected void done() {
+                try {
+                    boolean success = get();
+                    if (success) {
+                        JOptionPane.showMessageDialog(StudentMessagingPanel.this, "Message Sent!");
+                        messageTextArea.setText("");
+                        loadMessages(); // Refresh message history
+                    } else {
+                        JOptionPane.showMessageDialog(StudentMessagingPanel.this, errorMessage, "Error", JOptionPane.ERROR_MESSAGE);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                } finally {
+                    sendButton.setEnabled(true);
+                    setCursor(Cursor.getDefaultCursor());
+                }
+            }
+        };
+        worker.execute();
     }
 
     /**
@@ -192,7 +243,7 @@ public class StudentMessagingPanel extends JPanel {
 
         @Override
         public String toString() {
-            return name; // This is what shows in the dropdown
+            return name; 
         }
     }
 }

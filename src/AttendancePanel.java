@@ -7,8 +7,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
-import java.time.YearMonth;
 import java.util.Vector;
+import java.util.List; // <-- NEW IMPORT
+import java.util.ArrayList; // <-- NEW IMPORT
 
 public class AttendancePanel extends JPanel {
 
@@ -23,27 +24,36 @@ public class AttendancePanel extends JPanel {
     private JTable attendanceTable;
     private DefaultTableModel tableModel;
 
+    // A simple helper class to hold attendance data for the worker
+    private static class AttendanceRecord {
+        int studentId;
+        String status;
+        public AttendanceRecord(int id, String status) {
+            this.studentId = id;
+            this.status = status;
+        }
+    }
+
     public AttendancePanel() {
         setLayout(new BorderLayout(10, 10));
 
         // --- 1. Top Panel (Controls) ---
         JPanel topPanel = new JPanel();
-        // Use GridBagLayout for a neat form
         topPanel.setLayout(new GridBagLayout());
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(5, 5, 5, 5);
         gbc.fill = GridBagConstraints.HORIZONTAL;
 
+        // ... (All your component initializations are the same) ...
+        
         // Date Selection
         gbc.gridx = 0; gbc.gridy = 0;
         topPanel.add(new JLabel("Date:"), gbc);
-        
         LocalDate today = LocalDate.now();
         dayComboBox = new JComboBox<>();
         monthComboBox = new JComboBox<>();
         yearComboBox = new JComboBox<>();
         populateDatePickers(today);
-
         JPanel datePanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
         datePanel.add(dayComboBox);
         datePanel.add(monthComboBox);
@@ -78,19 +88,15 @@ public class AttendancePanel extends JPanel {
         tableModel = new DefaultTableModel(columnNames, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
-                // Only the "Status" column (index 3) is editable
                 return column == 3;
             }
         };
         attendanceTable = new JTable(tableModel);
-
-        // *** This is the key part for the dropdown in the table ***
         TableColumn statusColumn = attendanceTable.getColumnModel().getColumn(3);
         String[] statuses = {"Present", "Absent"};
         JComboBox<String> statusComboBox = new JComboBox<>(statuses);
         statusColumn.setCellEditor(new DefaultCellEditor(statusComboBox));
-        // **********************************************************
-
+        
         JScrollPane scrollPane = new JScrollPane(attendanceTable);
         add(scrollPane, BorderLayout.CENTER);
 
@@ -101,20 +107,14 @@ public class AttendancePanel extends JPanel {
         add(bottomPanel, BorderLayout.SOUTH);
 
         // --- 4. Load Initial Data & Add Listeners ---
-        loadSections();
+        loadSections(); // This is now a SwingWorker
 
-        // When a section is chosen, load its subjects
-        sectionComboBox.addActionListener(e -> loadSubjects());
-        
-        // When "Load" is clicked, fetch students and their attendance
-        loadButton.addActionListener(e -> loadStudentAttendance());
-        
-        // When "Save" is clicked, update the database
-        saveButton.addActionListener(e -> saveAttendance());
+        sectionComboBox.addActionListener(e -> loadSubjects()); // This is now a SwingWorker
+        loadButton.addActionListener(e -> loadStudentAttendance()); // This is now a SwingWorker
+        saveButton.addActionListener(e -> saveAttendance()); // This is now a SwingWorker
     }
     
     private void populateDatePickers(LocalDate today) {
-        // Simple date picker. For a real app, use JDatePicker.
         for (int i = 1; i <= 31; i++) dayComboBox.addItem(i);
         for (int i = 1; i <= 12; i++) monthComboBox.addItem(i);
         for (int i = 2020; i <= today.getYear() + 1; i++) yearComboBox.addItem(i);
@@ -124,57 +124,96 @@ public class AttendancePanel extends JPanel {
         yearComboBox.setSelectedItem(today.getYear());
     }
 
+    // --- REFACTORED loadSections ---
     private void loadSections() {
-        String sql = "SELECT section_name FROM sections ORDER BY section_name";
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql);
-             ResultSet rs = stmt.executeQuery()) {
-            
-            sectionComboBox.removeAllItems();
-            sectionComboBox.addItem("-- Select Section --");
-            while (rs.next()) {
-                sectionComboBox.addItem(rs.getString("section_name"));
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        
+        SwingWorker<Vector<String>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Vector<String> doInBackground() throws Exception {
+                Vector<String> sections = new Vector<>();
+                String sql = "SELECT section_name FROM sections ORDER BY section_name";
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql);
+                     ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        sections.add(rs.getString("section_name"));
+                    }
+                }
+                return sections;
             }
-        } catch (SQLException ex) {
-            // ***FIX 1***
-            showError("Error loading sections: " + ex.getMessage(), ex);
-        }
-    }
 
-    private void loadSubjects() {
-        String selectedSection = (String) sectionComboBox.getSelectedItem();
-        subjectComboBox.removeAllItems(); // Clear previous subjects
-        
-        if (selectedSection == null || selectedSection.equals("-- Select Section --")) {
-            return;
-        }
-        
-        String sql = "SELECT sub.subject_name " +
-                     "FROM subjects sub " +
-                     "JOIN section_subjects ss ON sub.subject_id = ss.subject_id " +
-                     "JOIN sections sec ON ss.section_id = sec.section_id " +
-                     "WHERE sec.section_name = ?";
-        
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            
-            stmt.setString(1, selectedSection);
-            try (ResultSet rs = stmt.executeQuery()) {
-                subjectComboBox.addItem("-- Select Subject --");
-                while (rs.next()) {
-                    subjectComboBox.addItem(rs.getString("subject_name"));
+            @Override
+            protected void done() {
+                try {
+                    sectionComboBox.removeAllItems();
+                    sectionComboBox.addItem("-- Select Section --");
+                    Vector<String> sections = get();
+                    for (String section : sections) {
+                        sectionComboBox.addItem(section);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                } finally {
+                    setCursor(Cursor.getDefaultCursor());
                 }
             }
-        } catch (SQLException ex) {
-            // ***FIX 2***
-            showError("Error loading subjects: " + ex.getMessage(), ex);
-        }
+        };
+        worker.execute();
     }
 
+    // --- REFACTORED loadSubjects ---
+    private void loadSubjects() {
+        String selectedSection = (String) sectionComboBox.getSelectedItem();
+        if (isNotSelected(selectedSection, "-- Select Section --")) {
+            subjectComboBox.removeAllItems();
+            return;
+        }
+
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+
+        SwingWorker<Vector<String>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Vector<String> doInBackground() throws Exception {
+                Vector<String> subjects = new Vector<>();
+                String sql = "SELECT sub.subject_name " +
+                             "FROM subjects sub " +
+                             "JOIN section_subjects ss ON sub.subject_id = ss.subject_id " +
+                             "JOIN sections sec ON ss.section_id = sec.section_id " +
+                             "WHERE sec.section_name = ?";
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql)) {
+                    stmt.setString(1, selectedSection);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        while (rs.next()) {
+                            subjects.add(rs.getString("subject_name"));
+                        }
+                    }
+                }
+                return subjects;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    subjectComboBox.removeAllItems();
+                    subjectComboBox.addItem("-- Select Subject --");
+                    Vector<String> subjects = get();
+                    for (String subject : subjects) {
+                        subjectComboBox.addItem(subject);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                } finally {
+                    setCursor(Cursor.getDefaultCursor());
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    // --- REFACTORED loadStudentAttendance ---
     private void loadStudentAttendance() {
-        tableModel.setRowCount(0); // Clear table
-        
-        // 1. Get all selected values
         String sectionName = (String) sectionComboBox.getSelectedItem();
         String subjectName = (String) subjectComboBox.getSelectedItem();
         
@@ -189,47 +228,63 @@ public class AttendancePanel extends JPanel {
                 (int) monthComboBox.getSelectedItem(),
                 (int) dayComboBox.getSelectedItem());
 
-        // 2. This query is the core. It uses a LEFT JOIN.
-        // It gets ALL students from the section, and *if* an attendance
-        // record exists for that day/subject, it joins that too.
-        String sql = "SELECT s.student_id, s.full_name, s.roll_number, a.status " +
-                     "FROM students s " +
-                     "JOIN sections sec ON s.section_id = sec.section_id " +
-                     "JOIN subjects sub ON sub.subject_name = ? " +
-                     "LEFT JOIN attendance a ON s.student_id = a.student_id " +
-                     "    AND a.subject_id = sub.subject_id " +
-                     "    AND a.attendance_date = ? " +
-                     "WHERE sec.section_name = ?";
+        loadButton.setEnabled(false);
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        tableModel.setRowCount(0); // Clear table
 
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
+        SwingWorker<Vector<Vector<Object>>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Vector<Vector<Object>> doInBackground() throws Exception {
+                Vector<Vector<Object>> rows = new Vector<>();
+                String sql = "SELECT s.student_id, s.full_name, s.roll_number, a.status " +
+                             "FROM students s " +
+                             "JOIN sections sec ON s.section_id = sec.section_id " +
+                             "JOIN subjects sub ON sub.subject_name = ? " +
+                             "LEFT JOIN attendance a ON s.student_id = a.student_id " +
+                             "    AND a.subject_id = sub.subject_id " +
+                             "    AND a.attendance_date = ? " +
+                             "WHERE sec.section_name = ?";
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql)) {
+                    stmt.setString(1, subjectName);
+                    stmt.setString(2, selectedDate);
+                    stmt.setString(3, sectionName);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        while (rs.next()) {
+                            Vector<Object> row = new Vector<>();
+                            row.add(rs.getInt("student_id"));
+                            row.add(rs.getString("full_name"));
+                            row.add(rs.getString("roll_number"));
+                            String status = rs.getString("status");
+                            row.add(status == null ? "Present" : status); 
+                            rows.add(row);
+                        }
+                    }
+                }
+                return rows;
+            }
 
-            stmt.setString(1, subjectName);
-            stmt.setString(2, selectedDate);
-            stmt.setString(3, sectionName);
-
-            try (ResultSet rs = stmt.executeQuery()) {
-                while (rs.next()) {
-                    Vector<Object> row = new Vector<>();
-                    row.add(rs.getInt("student_id"));
-                    row.add(rs.getString("full_name"));
-                    row.add(rs.getString("roll_number"));
-                    
-                    String status = rs.getString("status");
-                    // If status is NULL (no record found), default to "Present"
-                    row.add(status == null ? "Present" : status); 
-                    
-                    tableModel.addRow(row);
+            @Override
+protected void done() {
+                try {
+                    Vector<Vector<Object>> rows = get();
+                    for (Vector<Object> row : rows) {
+                        tableModel.addRow(row);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                    showError("Error loading student attendance: " + ex.getMessage(), ex);
+                } finally {
+                    loadButton.setEnabled(true);
+                    setCursor(Cursor.getDefaultCursor());
                 }
             }
-        } catch (SQLException ex) {
-            // ***FIX 3***
-            showError("Error loading student attendance: " + ex.getMessage(), ex);
-        }
+        };
+        worker.execute();
     }
     
+    // --- REFACTORED saveAttendance ---
     private void saveAttendance() {
-        // 1. Get date and subject
         String subjectName = (String) subjectComboBox.getSelectedItem();
         if (isNotSelected(subjectName, "-- Select Subject --")) {
             JOptionPane.showMessageDialog(this, "Please select a subject.",
@@ -242,51 +297,88 @@ public class AttendancePanel extends JPanel {
                 (int) monthComboBox.getSelectedItem(),
                 (int) dayComboBox.getSelectedItem());
         
-        // 2. This is the "UPSERT" query.
-        // Because of the UNIQUE KEY we added to the table, this
-        // will INSERT a new record, or UPDATE the 'status' if a
-        // record for that student/subject/date already exists.
-        String sql = "INSERT INTO attendance (student_id, subject_id, attendance_date, status) " +
-                     "VALUES (?, (SELECT subject_id FROM subjects WHERE subject_name = ?), ?, ?) " +
-                     "ON DUPLICATE KEY UPDATE status = VALUES(status)";
-        
-        Connection conn = null;
-        try {
-            conn = DatabaseConnector.getConnection();
-            conn.setAutoCommit(false); // Start transaction
+        // 1. Read all data from the JTable (UI work)
+        List<AttendanceRecord> records = new ArrayList<>();
+        for (int i = 0; i < tableModel.getRowCount(); i++) {
+            int studentId = (int) tableModel.getValueAt(i, 0);
+            String status = (String) tableModel.getValueAt(i, 3);
+            records.add(new AttendanceRecord(studentId, status));
+        }
 
-            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
-                
-                // 3. Loop through the JTable and add each row to the batch
-                for (int i = 0; i < tableModel.getRowCount(); i++) {
-                    int studentId = (int) tableModel.getValueAt(i, 0);
-                    String status = (String) tableModel.getValueAt(i, 3);
-                    
-                    stmt.setInt(1, studentId);
-                    stmt.setString(2, subjectName);
-                    stmt.setString(3, selectedDate);
-                    stmt.setString(4, status);
-                    
-                    stmt.addBatch(); // Add this query to the batch
-                }
-                
-                // 4. Execute the batch
-                stmt.executeBatch();
-                conn.commit(); // Commit the transaction
-                
-                JOptionPane.showMessageDialog(this, "Attendance saved successfully!");
-            }
+        // 2. Disable UI
+        saveButton.setEnabled(false);
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+
+        // 3. Start background worker
+        AttendanceSaveWorker worker = new AttendanceSaveWorker(records, subjectName, selectedDate);
+        worker.execute();
+    }
+    
+    // --- NEW SwingWorker class for SAVING ---
+    private class AttendanceSaveWorker extends SwingWorker<Boolean, Void> {
+        private List<AttendanceRecord> records;
+        private String subjectName;
+        private String selectedDate;
+        private String errorMessage;
+
+        public AttendanceSaveWorker(List<AttendanceRecord> records, String subject, String date) {
+            this.records = records;
+            this.subjectName = subject;
+            this.selectedDate = date;
+        }
+
+        @Override
+        protected Boolean doInBackground() throws Exception {
+            String sql = "INSERT INTO attendance (student_id, subject_id, attendance_date, status) " +
+                         "VALUES (?, (SELECT subject_id FROM subjects WHERE subject_name = ?), ?, ?) " +
+                         "ON DUPLICATE KEY UPDATE status = VALUES(status)";
             
-        } catch (SQLException ex) {
-            try { if (conn != null) conn.rollback(); } catch (SQLException e) { e.printStackTrace(); }
-            // ***FIX 4***
-            showError("Error saving attendance: " + ex.getMessage(), ex);
-        } finally {
-            try { if (conn != null) conn.setAutoCommit(true); conn.close(); } catch (SQLException e) { e.printStackTrace(); }
+            Connection conn = null;
+            try {
+                conn = DatabaseConnector.getConnection();
+                conn.setAutoCommit(false); 
+                try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                    for (AttendanceRecord record : records) {
+                        stmt.setInt(1, record.studentId);
+                        stmt.setString(2, subjectName);
+                        stmt.setString(3, selectedDate);
+                        stmt.setString(4, record.status);
+                        stmt.addBatch();
+                    }
+                    stmt.executeBatch();
+                    conn.commit(); 
+                    return true; // Success
+                }
+            } catch (SQLException ex) {
+                try { if (conn != null) conn.rollback(); } catch (SQLException e) { e.printStackTrace(); }
+                this.errorMessage = "Error saving attendance: " + ex.getMessage();
+                ex.printStackTrace();
+                return false; // Failure
+            } finally {
+                try { if (conn != null) conn.setAutoCommit(true); conn.close(); } catch (SQLException e) { e.printStackTrace(); }
+            }
+        }
+
+        @Override
+        protected void done() {
+            // This runs back on the UI thread
+            try {
+                boolean success = get();
+                if (success) {
+                    JOptionPane.showMessageDialog(AttendancePanel.this, "Attendance saved successfully!");
+                } else {
+                    JOptionPane.showMessageDialog(AttendancePanel.this, errorMessage, "Database Error", JOptionPane.ERROR_MESSAGE);
+                }
+            } catch (Exception ex) {
+                ex.printStackTrace();
+                JOptionPane.showMessageDialog(AttendancePanel.this, "An unexpected error occurred: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+            } finally {
+                saveButton.setEnabled(true);
+                setCursor(Cursor.getDefaultCursor());
+            }
         }
     }
 
-    // ***FIX 5 (THE METHOD ITSELF)***
     // Helper methods
     private void showError(String message, Exception ex) {
         JOptionPane.showMessageDialog(this, message, "Database Error", JOptionPane.ERROR_MESSAGE);

@@ -8,10 +8,21 @@ import java.sql.SQLException;
  */
 public class DatabaseConnector {
 
-    // Update these with your local MySQL database details
-    private static final String DB_URL = "jdbc:mysql://localhost:3306/smart_attendance";
-    private static final String USER = "root";       // Your MySQL username
-    private static final String PASS = "Gaur . 123"; // Your MySQL password
+    // --- UPDATED WITH YOUR RAILWAY CREDENTIALS ---
+
+    // 1. Get these from your Railway "Networking" tab
+    private static final String DB_HOST = "tramway.proxy.rlwy.net";
+    private static final String DB_PORT = "44646";
+
+    // 2. Get these from your Railway "Variables" tab
+    private static final String DB_NAME = "railway"; // This is usually "railway"
+    private static final String USER = "root";    // This is usually "root"
+    
+    // 3. PASTE YOUR SECRET PASSWORD FROM RAILWAY HERE
+    private static final String PASS = "EMMXXWiqaJWolDutaEFoiMkcWlgutfFq"; 
+
+    // This line builds the final URL
+    private static final String DB_URL = "jdbc:mysql://" + DB_HOST + ":" + DB_PORT + "/" + DB_NAME + "?useSSL=true";
 
     /**
      * Attempts to establish a connection to the database.
@@ -38,6 +49,7 @@ public class DatabaseConnector {
     public static void main(String[] args) {
         try (Connection conn = getConnection()) {
             if (conn != null) {
+                // If you see this, your app is ONLINE!
                 System.out.println("Database connection successful!");
             } else {
                 System.out.println("Failed to make connection.");

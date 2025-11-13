@@ -17,13 +17,11 @@ public class MyAttendancePanel extends JPanel {
         this.studentUserId = userId;
         setLayout(new BorderLayout(10, 10));
         
-        // --- Center Panel (Attendance Table) ---
         String[] columnNames = {"Date", "Subject", "Status"};
-        
         tableModel = new DefaultTableModel(columnNames, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
-                return false; // Make table read-only
+                return false; 
             }
         };
         
@@ -31,41 +29,55 @@ public class MyAttendancePanel extends JPanel {
         JScrollPane scrollPane = new JScrollPane(attendanceTable);
         add(scrollPane, BorderLayout.CENTER);
 
-        // Load the data
-        loadAttendanceData();
+        loadAttendanceData(); // Now a SwingWorker
     }
 
-    private void loadAttendanceData() {
-        // This query joins attendance, subjects, and students
-        // to get all records for the currently logged-in user.
-        String sql = "SELECT " +
-                     "    a.attendance_date, " +
-                     "    sub.subject_name, " +
-                     "    a.status " +
-                     "FROM attendance a " +
-                     "JOIN subjects sub ON a.subject_id = sub.subject_id " +
-                     "JOIN students s ON a.student_id = s.student_id " +
-                     "WHERE s.user_id = ? " +
-                     "ORDER BY a.attendance_date DESC, sub.subject_name"; // Show most recent first
+    public void loadAttendanceData() {
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        tableModel.setRowCount(0);
 
-        try (Connection conn = DatabaseConnector.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            
-            stmt.setInt(1, studentUserId);
-            
-            try (ResultSet rs = stmt.executeQuery()) {
-                while (rs.next()) {
-                    Vector<Object> row = new Vector<>();
-                    row.add(rs.getDate("attendance_date")); // Get date object
-                    row.add(rs.getString("subject_name"));
-                    row.add(rs.getString("status"));
-                    tableModel.addRow(row);
+        SwingWorker<Vector<Vector<Object>>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Vector<Vector<Object>> doInBackground() throws Exception {
+                Vector<Vector<Object>> rows = new Vector<>();
+                String sql = "SELECT a.attendance_date, sub.subject_name, a.status " +
+                             "FROM attendance a " +
+                             "JOIN subjects sub ON a.subject_id = sub.subject_id " +
+                             "JOIN students s ON a.student_id = s.student_id " +
+                             "WHERE s.user_id = ? " +
+                             "ORDER BY a.attendance_date DESC, sub.subject_name";
+
+                try (Connection conn = DatabaseConnector.getConnection();
+                     PreparedStatement stmt = conn.prepareStatement(sql)) {
+                    stmt.setInt(1, studentUserId);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        while (rs.next()) {
+                            Vector<Object> row = new Vector<>();
+                            row.add(rs.getDate("attendance_date"));
+                            row.add(rs.getString("subject_name"));
+                            row.add(rs.getString("status"));
+                            rows.add(row);
+                        }
+                    }
+                }
+                return rows;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    Vector<Vector<Object>> rows = get();
+                    for (Vector<Object> row : rows) {
+                        tableModel.addRow(row);
+                    }
+                } catch (Exception ex) {
+                    ex.printStackTrace();
+                    tableModel.addRow(new Object[]{"Error", "loading", "data"});
+                } finally {
+                    setCursor(Cursor.getDefaultCursor());
                 }
             }
-        } catch (SQLException ex) {
-            ex.printStackTrace();
-            // Show error in the table
-            tableModel.addRow(new Object[]{"Error", "loading", "data"});
-        }
+        };
+        worker.execute();
     }
 }
